@@ -218,7 +218,7 @@ function rangeIncome(from, to){ return rangeSub(from, to, INC); }
 function monthObj(m, create){
   let o = DB.months[m];
   if (!o && create) {
-    o = DB.months[m] = { fixed: DEFAULT_FIXED.map(n=>({n:n, a:''})), note:'', income:[] };
+    o = DB.months[m] = { fixed: DEFAULT_FIXED.map(n=>({n:n, a:''})), note:'', income:[], open:'' };
     save();
   }
   return o;
@@ -263,11 +263,31 @@ function monthKeys(){
    所以翻到还没记账的未来月份时，看到的就是「结转下来的钱 − 这个月已填的固定支出」。*/
 let _carry = {};
 function clearCarry(){ _carry = {}; }
+/* 某个月有没有设过「从本月重新开始算」。
+   注意判空而不是判真假——填 0 也是一个有效的起点。 */
+function hasOpening(m){
+  const o = DB.months[m];
+  return !!(o && o.open !== undefined && o.open !== null && String(o.open).trim() !== '');
+}
+function openingOf(m){ return num((DB.months[m] || {}).open); }
+
+/* 结转。从「最近一个设了起算点的月份」开始往后滚；没设过就从最早有数据的月份滚。
+   为什么要有起算点：刚开始用的时候、或者补录了一半的历史月份，
+   那些月份本来就是负的（只记了支出没记收入），这个负数会一路污染到今天。
+   设一个起算点，等于说「之前的别算了，这个月初我手头就是这么多」。 */
 function carryIn(m){
   if (_carry[m] !== undefined) return _carry[m];
   const ks = monthKeys();
-  if (!ks.length || m <= ks[0]) return (_carry[m] = 0);
-  let c = 0, cur = ks[0], guard = 0;
+  if (!ks.length) return (_carry[m] = 0);
+
+  let start = ks[0], base = 0;
+  for (let i = 0; i < ks.length; i++) {
+    if (ks[i] > m) break;
+    if (hasOpening(ks[i])) { start = ks[i]; base = openingOf(ks[i]); }
+  }
+  if (m <= start) return (_carry[m] = (m === start ? base : 0));
+
+  let c = base, cur = start, guard = 0;
   while (cur < m && guard++ < 600) {
     c += monthAllIncome(cur) - monthSpend(cur);
     cur = nextMonth(cur);
@@ -276,21 +296,15 @@ function carryIn(m){
 }
 function monthLeft(m){ return carryIn(m) + monthAllIncome(m) - monthSpend(m); }
 
-/* 从最早有数据的月份一直看到今天所在的月，哪几个月余额是负的。
-   负数会原样结转，所以一个月没处理就会一路欠下去——这个要显眼地提醒。 */
-function negMonths(){
-  if (!hasAnyIncome()) return [];                 // 整本账还没填过收入，全是负的没意义
-  const ks = monthKeys();
-  if (!ks.length) return [];
-  const today = ymOf(new Date());
-  const out = [];
-  let cur = ks[0], guard = 0;
-  while (cur <= today && guard++ < 600) {
-    const v = monthLeft(cur);
-    if (v < 0) out.push({ m: cur, left: v });
-    cur = nextMonth(cur);
-  }
-  return out;
+/* 只看「今天所在的那个月」是不是负的。
+   以前是把历史上所有为负的月份都列出来——但补录旧数据时那些月份本来就会临时为负，
+   翻旧账毫无用处，还盖住了真正要紧的提醒。过去的事改不了，只有当月才是能处理的。 */
+function negNow(){
+  if (!hasAnyIncome()) return null;               // 整本账还没填过收入，全是负的没意义
+  const m = ymOf(new Date());
+  const left = monthLeft(m);
+  if (left >= 0) return null;
+  return { m: m, left: left, carry: carryIn(m) };
 }
 
 /* 这个月里金额超过门槛的几笔（只看日常记的账，不含月度固定支出） */
@@ -561,8 +575,10 @@ function renderMonth(){
 
   /* --- 这个月的账怎么来的 --- */
   const cIn = carryIn(m);
+  const isOpen = hasOpening(m);
   h += '<section class="card"><h3>本月余额怎么算出来的</h3><div class="body">';
-  h += '<div class="kv"><span>上月结转</span><b style="color:'+(cIn<0?'var(--up)':'var(--accent)')+'">'+yen(cIn)+'</b></div>';
+  h += '<div class="kv"><span>'+(isOpen ? '本月初手头有（手动设定）' : '上月结转')+'</span>'
+     + '<b style="color:'+(cIn<0?'var(--up)':'var(--accent)')+'">'+yen(cIn)+'</b></div>';
   h += '<div class="kv"><span>＋ 本月收入（'+inc.filter(r=>num(r.a)).length+' 笔）</span><b style="color:var(--blue)">'+yen(setI)+'</b></div>';
   h += '<div class="kv"><span>＋ 记账「11.收入」</span><b style="color:var(--blue)">'+yen(incS)+'</b></div>';
   h += '<div class="kv"><span><b>可用合计</b></span><b>'+yen(cIn+allI)+'</b></div>';
@@ -574,6 +590,21 @@ function renderMonth(){
   if (!setI && !incS && !cIn) {
     h += '<div class="hint" style="color:var(--up)">还没填过任何收入，所以「还剩」就等于负的支出。</div>';
   }
+
+  /* 起算点：之前的账没记全时，用它把历史一刀切掉 */
+  h += '<div class="opening'+(isOpen?' on':'')+'">';
+  h += '<label class="swline"><input type="checkbox" id="monOpenOn"'+(isOpen?' checked':'')+'>'
+     + '<span><b>从本月重新开始算</b>（不再累加之前的月份）</span></label>';
+  if (isOpen) {
+    h += '<div class="rowhead" style="margin-top:6px"><div>本月初实际手头有多少钱</div></div>';
+    h += '<input class="tinp" id="monOpen" type="text" inputmode="decimal" placeholder="例：350000"'
+       + ' value="'+esc(String((DB.months[m]||{}).open||''))+'">';
+    h += '<div class="hint">这个月之前的账全部不算了，从这个数往后滚。能写算式。</div>';
+  } else {
+    h += '<div class="hint">刚开始记账、或者之前的月份没记全（只记了支出没记收入）时勾这个。'
+       + '勾上以后填一个「现在手头有多少」，<b>之前所有月份都不再影响余额</b>。</div>';
+  }
+  h += '</div>';
   h += '</div></section>';
 
   /* --- 这个月的大额支出 --- */
@@ -1931,7 +1962,7 @@ function noteScore(s){ return s == null ? -1 : String(s).trim().length; }
 
 /* 按「这一天的某个分类」分别合并，同一天里手机改交通、电脑改买菜可以共存 */
 const EMPTY_DAY = { rows:{}, note:'', _t:0, t:{} };
-const EMPTY_MON = { fixed:[], note:'', income:[], _t:0, t:{} };
+const EMPTY_MON = { fixed:[], note:'', income:[], open:'', _t:0, t:{} };
 function mergeDayRec(x, y){
   if (!x && !y) return null;
   x = x || EMPTY_DAY; y = y || EMPTY_DAY;      // 单边也走同一条路，保证输出形状稳定（幂等）
@@ -1956,7 +1987,13 @@ function mergeDayRec(x, y){
 function mergeMonRec(x, y){
   if (!x && !y) return null;
   x = x || EMPTY_MON; y = y || EMPTY_MON;
-  const out = { fixed:[], note:'', income:[], _t: Math.max(x._t||0, y._t||0), t:{} };
+  const out = { fixed:[], note:'', income:[], open:'', _t: Math.max(x._t||0, y._t||0), t:{} };
+  // 「从本月重新开始算」也是独立一格
+  const ox = grpT(x, 'open', String(x.open==null?'':x.open).trim() !== '');
+  const oy = grpT(y, 'open', String(y.open==null?'':y.open).trim() !== '');
+  out.open = ox !== oy ? (ox > oy ? (x.open==null?'':x.open) : (y.open==null?'':y.open))
+                       : tiePick(x.open==null?'':x.open, y.open==null?'':y.open, noteScore);
+  out.t.open = Math.max(ox, oy);
   // 本月收入是独立一格：一边改收入、一边改固定支出，两边都要保住
   const ix = grpT(x, 'income', incScore(x.income) > 0), iy = grpT(y, 'income', incScore(y.income) > 0);
   const xi = x.income === undefined ? [] : x.income, yi = y.income === undefined ? [] : y.income;
@@ -2324,17 +2361,17 @@ function warnItems(){
         + '<button class="wbtn" data-sync="1">立刻同步</button>' });
     }
   }
-  /* 余额为负：最要紧的提醒，放在最前面 */
-  const negs = negMonths();
-  if (negs.length) {
-    const last = negs[negs.length - 1];
-    let html = '<b>' + last.m.replace('-', ' 年 ') + ' 月余额是负的：' + yen(last.left) + '</b>'
-             + '<br>这个数会<b>原样结转到下个月</b>，不补收入的话会一直欠下去。';
-    if (negs.length > 1) {
-      html += '<br>已经有 ' + negs.length + ' 个月为负：'
-            + negs.map(n => n.m.replace('-', '/')).join('、');
+  /* 本月余额为负：最要紧的提醒，放在最前面。只管当月，不翻旧账 */
+  const ng = negNow();
+  if (ng) {
+    let html = '<b>本月（' + ng.m.replace('-', ' 年 ') + ' 月）余额是负的：' + yen(ng.left) + '</b>';
+    if (ng.carry < 0) {
+      html += '<br>其中 ' + yen(ng.carry) + ' 是之前结转过来的。'
+            + '<b>如果那是没记全的旧账</b>，到月视图勾「从本月重新开始算」把它一刀切掉。';
+    } else {
+      html += '<br>这个数会<b>原样结转到下个月</b>，不补收入的话会一直欠下去。';
     }
-    html += '<button class="wbtn" data-gomonth="' + last.m + '">去看看</button>';
+    html += '<button class="wbtn" data-gomonth="' + ng.m + '">去看看</button>';
     out.unshift({ lv:'bad', html: html });
   }
 
@@ -2435,6 +2472,14 @@ app.addEventListener('click', e => {
     const sid = add.dataset.add, i = addRow(ymd(cur), sid);
     renderDay(); focusRow(sid, i); return;
   }
+  const oc = e.target.closest('#monOpenOn');
+  if (oc) {
+    const o = monthObj(curM, true);
+    o.open = oc.checked ? String(Math.round(carryIn(curM))) : '';   // 勾上时先填当前结转，再改
+    touchMonth(curM,'open'); save(); renderMonth();
+    if (oc.checked) { const el = document.getElementById('monOpen'); if (el) { el.focus(); el.select && el.select(); } }
+    return;
+  }
   if (e.target.closest('[data-addinc]')) {
     const o = monthObj(curM, true);
     if (!Array.isArray(o.income)) o.income = incomeRows(curM);
@@ -2467,6 +2512,10 @@ app.addEventListener('input', e => {
   }
   if (t.id === 'monNote') { monthObj(curM,true).note = t.value; touchMonth(curM,'_note'); save(); return; }
   if (t.id === 'bigAmt') { SC.bigAmt = t.value; saveSC(); return; }
+  if (t.id === 'monOpen') {
+    monthObj(curM,true).open = t.value; touchMonth(curM,'open'); save();
+    refreshMonthFixed(); showCalcHint(t); return;
+  }
   const row = t.closest('.row'); if (!row) return;
   if (row.dataset.inc !== undefined) {
     const o = monthObj(curM,true), i = +row.dataset.inc;
@@ -2492,7 +2541,9 @@ app.addEventListener('input', e => {
 
 /* ---- 金额栏算式：380+520 → 900 ---- */
 function isAmountInput(el){
-  if (!el || !el.classList) return false;
+  if (!el) return false;
+  if (el.id === 'monOpen') return true;                 // 起算金额也能写算式
+  if (!el.classList) return false;
   return el.classList.contains('ra') || el.classList.contains('fa') || el.classList.contains('ia');
 }
 /* 把输入框里的算式换成结果并写回数据 */
@@ -2743,7 +2794,7 @@ window.__kakeibo = { get DB(){return DB;}, set DB(v){DB=v; clearCarry();}, save:
   ALLQ, QGROUPS, yen, subLabel, renderQuery,
   budStat, spentIn, incomeIn, daysBetween, budList, newBudId, mergeBudRec,
   monthSetIncome, monthAllIncome, monthLeft, incomeRows, carryIn, clearCarry, nextMonth, monthKeys,
-  hasAnyIncome, negMonths, bigSpends,
+  hasAnyIncome, negNow, bigSpends, hasOpening, openingOf,
   go:function(v,d){ if(d){cur=parseYmd(d);curM=d.slice(0,7);curY=+d.slice(0,4);} view=v; render(); } };
 
 })();
