@@ -301,17 +301,30 @@ const app = document.getElementById('app');
 /* =====================================================================
    视图：日
    ===================================================================== */
-/* 「本月还剩」那一格：没设过本月总收入就提示去设 */
+/* 整本账里，到底有没有填过/记过任何收入。
+   用它来决定「本月还剩」那一格是显示数字还是提示去设。 */
+function hasAnyIncome(){
+  for (const m in DB.months) if (monthSetIncome(m) > 0) return true;
+  for (const k in DB.days)   if (subSum(k, INC) > 0)    return true;
+  return false;
+}
+
+/* 「本月还剩」那一格。
+   以前只看「本月有没有收入」，于是跨月之后（12 月还没填收入）就显示成
+   「点这里设本月收入」，哪怕上个月明明结转了一大笔过来——那一格等于白瞎。
+   现在只要这本账里有过收入，就一律显示数字（含结转）。 */
 function leftBoxHTML(m, id){
-  const set = monthSetIncome(m);
   const left = monthLeft(m);
-  if (!set && !monthIncome(m)) {
+  if (!hasAnyIncome()) {
     return '<div class="box bal setme" data-goincome="'+m+'">'
          + '<div class="lb">本月还剩</div>'
          + '<div class="vl" id="'+(id||'')+'" style="font-size:14px;line-height:1.5">点这里<br>设本月收入</div></div>';
   }
+  const cIn = carryIn(m), own = monthSetIncome(m) + monthIncome(m);
   return '<div class="box bal'+(left < 0 ? ' neg' : '')+'" data-goincome="'+m+'">'
-       + '<div class="lb">本月还剩</div>'
+       + '<div class="lb">本月还剩'
+       + (!own && cIn ? '<br><span style="font-size:10px;opacity:.75">含上月结转</span>' : '')
+       + '</div>'
        + '<div class="vl" id="'+(id||'')+'">'+yen(left)+'</div></div>';
 }
 
@@ -2644,6 +2657,7 @@ window.__kakeibo = { get DB(){return DB;}, set DB(v){DB=v; clearCarry();}, save:
   ALLQ, QGROUPS, yen, subLabel, renderQuery,
   budStat, spentIn, incomeIn, daysBetween, budList, newBudId, mergeBudRec,
   monthSetIncome, monthAllIncome, monthLeft, incomeRows, carryIn, clearCarry, nextMonth, monthKeys,
+  hasAnyIncome,
   go:function(v,d){ if(d){cur=parseYmd(d);curM=d.slice(0,7);curY=+d.slice(0,4);} view=v; render(); } };
 
 })();
