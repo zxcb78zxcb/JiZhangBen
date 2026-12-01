@@ -385,6 +385,18 @@ td.zero{color:#c9c4b8;}
 }
 .budlegend{display:flex;justify-content:space-between;font-size:11.5px;color:var(--ink-soft);margin-bottom:8px;}
 
+/* ---------- 月视图 · 大额支出 ---------- */
+.bigline{display:flex;align-items:center;gap:8px;font-size:13.5px;color:var(--ink-soft);}
+.bigline .tinp{width:110px;flex:0 0 auto;text-align:right;font-variant-numeric:tabular-nums;}
+.bigs{margin-top:10px;}
+.bigrow{
+  display:flex;align-items:baseline;gap:8px;
+  padding:7px 0;border-bottom:1px dashed var(--line2);font-size:14px;
+}
+.bigrow:last-child{border-bottom:0;}
+.bigrow .bd{flex:0 0 auto;font-size:12px;color:var(--ink-soft);font-variant-numeric:tabular-nums;}
+.bigrow b{margin-left:auto;font-variant-numeric:tabular-nums;white-space:nowrap;}
+
 /* ---------- 查询页 ---------- */
 .qdates{display:flex;align-items:center;gap:8px;}
 .qdates .tinp{flex:1;min-width:0;}

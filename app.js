@@ -275,6 +275,41 @@ function carryIn(m){
   return (_carry[m] = c);
 }
 function monthLeft(m){ return carryIn(m) + monthAllIncome(m) - monthSpend(m); }
+
+/* 从最早有数据的月份一直看到今天所在的月，哪几个月余额是负的。
+   负数会原样结转，所以一个月没处理就会一路欠下去——这个要显眼地提醒。 */
+function negMonths(){
+  if (!hasAnyIncome()) return [];                 // 整本账还没填过收入，全是负的没意义
+  const ks = monthKeys();
+  if (!ks.length) return [];
+  const today = ymOf(new Date());
+  const out = [];
+  let cur = ks[0], guard = 0;
+  while (cur <= today && guard++ < 600) {
+    const v = monthLeft(cur);
+    if (v < 0) out.push({ m: cur, left: v });
+    cur = nextMonth(cur);
+  }
+  return out;
+}
+
+/* 这个月里金额超过门槛的几笔（只看日常记的账，不含月度固定支出） */
+function bigSpends(m, min){
+  const r = monthRange(m);
+  const out = [];
+  for (const k in DB.days) {
+    if (k < r[0] || k > r[1]) continue;
+    const rows = DB.days[k].rows || {};
+    for (const sid in rows) {
+      if (sid === INC) continue;
+      (rows[sid] || []).forEach(x => {
+        const a = num(x.a);
+        if (a >= min) out.push({ ds:k, sid:sid, n:x.n || '（没写名称）', a:a });
+      });
+    }
+  }
+  return out.sort((x, y) => y.a - x.a);
+}
 function prevMonth(m){
   let y = +m.slice(0,4), mo = +m.slice(5,7) - 1;
   if (mo === 0) { mo = 12; y--; }
@@ -538,6 +573,34 @@ function renderMonth(){
      + (left<0?'var(--up)':'var(--accent)')+'">'+yen(left)+'</b></div>';
   if (!setI && !incS && !cIn) {
     h += '<div class="hint" style="color:var(--up)">还没填过任何收入，所以「还剩」就等于负的支出。</div>';
+  }
+  h += '</div></section>';
+
+  /* --- 这个月的大额支出 --- */
+  const bigMin = num(SC.bigAmt) > 0 ? num(SC.bigAmt) : 20000;
+  const bigs = bigSpends(m, bigMin);
+  const bigTotal = bigs.reduce((t, x) => t + x.a, 0);
+  h += '<section class="card"><h3>本月大额支出'
+     + '<span style="font-weight:400;font-size:12px;color:var(--ink-soft)">'
+     + (bigs.length ? bigs.length + ' 笔 · ' + yen(bigTotal) : '没有') + '</span></h3><div class="body">';
+  h += '<div class="bigline"><span>超过</span>'
+     + '<input class="tinp" id="bigAmt" type="text" inputmode="decimal" value="'+esc(String(bigMin))+'">'
+     + '<span>算大额</span></div>';
+  if (!bigs.length) {
+    h += '<div class="hint">这个月没有超过 '+yen(bigMin)+' 的单笔支出。</div>';
+  } else {
+    h += '<div class="bigs">';
+    bigs.forEach(x => {
+      h += '<div class="bigrow"><span class="bd">'+x.ds.slice(5).replace('-','/')+'</span>'
+         + '<span class="qtag">'+esc(subLabel(x.sid))+'</span>'
+         + '<span class="qnm">'+esc(x.n)+'</span><b>'+yen(x.a)+'</b></div>';
+    });
+    h += '</div>';
+    h += '<div class="kv" style="margin-top:6px"><span>大额合计</span><b>'+yen(bigTotal)+'</b></div>';
+    h += '<div class="kv"><span>占本月变动支出</span><b>'
+       + (varS > 0 ? (bigTotal / varS * 100).toFixed(0) + '%' : '—') + '</b></div>';
+    h += '<div class="hint">刷卡的大额也在这儿——这本账按「<b>买的那天就算花了</b>」算，'
+       + '所以余额会在刷卡当月就掉下去，次月实际扣款时不再重复计。</div>';
   }
   h += '</div></section>';
 
@@ -1804,7 +1867,7 @@ function loadSC(){
 }
 function defSC(){
   return { lan:{ on:true, url:'' }, gist:{ on:false, token:'', id:'' },
-           last:0, migTax:0, lastExport:0, cloudDays:null, cloudMonths:null, cloudAt:0 };
+           last:0, migTax:0, lastExport:0, cloudDays:null, cloudMonths:null, cloudAt:0, bigAmt:'20000' };
 }
 
 /* 「税费」是后来加的固定支出项。以前就建好的月份里没有这一行，
@@ -2261,6 +2324,20 @@ function warnItems(){
         + '<button class="wbtn" data-sync="1">立刻同步</button>' });
     }
   }
+  /* 余额为负：最要紧的提醒，放在最前面 */
+  const negs = negMonths();
+  if (negs.length) {
+    const last = negs[negs.length - 1];
+    let html = '<b>' + last.m.replace('-', ' 年 ') + ' 月余额是负的：' + yen(last.left) + '</b>'
+             + '<br>这个数会<b>原样结转到下个月</b>，不补收入的话会一直欠下去。';
+    if (negs.length > 1) {
+      html += '<br>已经有 ' + negs.length + ' 个月为负：'
+            + negs.map(n => n.m.replace('-', '/')).join('、');
+    }
+    html += '<button class="wbtn" data-gomonth="' + last.m + '">去看看</button>';
+    out.unshift({ lv:'bad', html: html });
+  }
+
   const days = SC.lastExport ? Math.floor((nowTs() - SC.lastExport) / 864e5) : null;
   if (Object.keys(DB.days).length && (days === null || days >= 7)) {
     out.push({ lv:'warn', html:(days === null ? '<b>还没导出过备份</b>' : '<b>已经 ' + days + ' 天没导出备份</b>')
@@ -2283,6 +2360,7 @@ function bindWarn(){
     b.onclick = () => {
       if (b.dataset.sync) { syncNow('manual'); toast('正在同步…'); }
       else if (b.dataset.export) { doExport(); }
+      else if (b.dataset.gomonth) { curM = b.dataset.gomonth; view = 'month'; render(); }
       else if (b.dataset.go === 'data') { view = 'data'; render(); }
     };
   });
@@ -2388,6 +2466,7 @@ app.addEventListener('input', e => {
     d.note = t.value; touchDay(ymd(cur), '_note'); save(); return;
   }
   if (t.id === 'monNote') { monthObj(curM,true).note = t.value; touchMonth(curM,'_note'); save(); return; }
+  if (t.id === 'bigAmt') { SC.bigAmt = t.value; saveSC(); return; }
   const row = t.closest('.row'); if (!row) return;
   if (row.dataset.inc !== undefined) {
     const o = monthObj(curM,true), i = +row.dataset.inc;
@@ -2445,7 +2524,14 @@ function hideCalcHint(){
   if (d && d.parentNode) d.parentNode.removeChild(d);
 }
 
-app.addEventListener('change', e => { commitCalc(e.target); hideCalcHint(); });
+app.addEventListener('change', e => {
+  commitCalc(e.target); hideCalcHint();
+  if (e.target && e.target.id === 'bigAmt') {           // 换了大额门槛，重画一下列表
+    const v = calcExpr(e.target.value);
+    SC.bigAmt = String(v != null ? v : e.target.value).trim();
+    saveSC(); renderMonth();
+  }
+});
 
 /* =====================================================================
    手机符号条
@@ -2657,7 +2743,7 @@ window.__kakeibo = { get DB(){return DB;}, set DB(v){DB=v; clearCarry();}, save:
   ALLQ, QGROUPS, yen, subLabel, renderQuery,
   budStat, spentIn, incomeIn, daysBetween, budList, newBudId, mergeBudRec,
   monthSetIncome, monthAllIncome, monthLeft, incomeRows, carryIn, clearCarry, nextMonth, monthKeys,
-  hasAnyIncome,
+  hasAnyIncome, negMonths, bigSpends,
   go:function(v,d){ if(d){cur=parseYmd(d);curM=d.slice(0,7);curY=+d.slice(0,4);} view=v; render(); } };
 
 })();
